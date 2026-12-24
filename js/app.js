@@ -13,7 +13,7 @@
   const sum = (arr, f = (x) => x) => arr.reduce((a, x) => a + (f(x) || 0), 0);
 
   /* ================= Справочники ================= */
-  const APP_VERSION = '1.5';
+  const APP_VERSION = '1.6';
   const STORAGE_KEY = 'seafin-data-v1';
   const CURRENCIES = {
     USD: { symbol: '$', name: 'Доллар США' },
@@ -60,14 +60,17 @@
     moon: '<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
     ship: '<path d="M3 17l2 4h14l2-4-9-3z"/><path d="M6 15V9h12v6M12 4v5M9 6h6"/>',
-    beach: '<path d="M4 20h16"/><path d="M12 20c0-6 0-9-3-12M9 8c-2-1-4 0-5 1 2 0 4 0 5-1zm0 0c0-2 1-4 3-4-1 1-2 3-3 4zm0 0c2-1 4-1 6 1-2 0-4 0-6-1z"/>',
     refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>',
     close: '<path d="M6 6l12 12M18 6L6 18"/>',
+    compass: '<circle cx="12" cy="12" r="9"/><path d="M15.8 8.2l-2.3 5.3-5.3 2.3 2.3-5.3z"/>',
+    plan: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4M12 13v5M9.5 15.5h5"/>',
+    prev: '<path d="M15 5l-7 7 7 7"/>',
+    next: '<path d="M9 5l7 7-7 7"/>',
   };
   const icon = (name, cls = '') => `<svg class="ico ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
 
   const TABS = [
-    { id: 'dashboard', title: 'Обзор', short: 'Обзор', icon: 'home' },
+    { id: 'dashboard', title: 'Обзор', short: 'Обзор', icon: 'compass' },
     { id: 'months', title: 'Доходы и расходы', short: 'Месяцы', icon: 'calendar' },
     { id: 'contracts', title: 'Контракты', short: 'Рейсы', icon: 'anchor' },
     { id: 'assets', title: 'Имущество', short: 'Имущество', icon: 'building' },
@@ -76,10 +79,17 @@
   ];
 
   /* ================= Состояние ================= */
+  // Важные даты для планировщика: праздники по умолчанию, остальное человек добавляет сам
+  const DEFAULT_DATES = () => [
+    { id: 'ny', name: 'Новый год', date: '2027-01-01', yearly: true },
+    { id: 'xmas7', name: 'Рождество', date: '2027-01-07', yearly: true },
+    { id: 'easter', name: 'Пасха', easter: true },
+    { id: 'xmas25', name: 'Рождество', date: '2027-12-25', yearly: true },
+  ];
   const DEFAULT_STATE = () => ({
     version: 1,
     settings: { currency: 'USD', rates: { USD: 1, UAH: 41.8, MDL: 17.1 }, ratesUpdated: null, autoRates: true, cryptoUpdated: null, theme: 'auto' },
-    months: [], contracts: [], assets: [], debts: [], investments: [], snapshots: {},
+    months: [], contracts: [], assets: [], debts: [], investments: [], snapshots: {}, dates: DEFAULT_DATES(),
   });
 
   function normalize(raw) {
@@ -88,7 +98,7 @@
     s.settings = Object.assign(DEFAULT_STATE().settings, raw && raw.settings);
     s.settings.rates = Object.assign({ USD: 1, UAH: 41.8, MDL: 17.1 }, s.settings.rates);
     s.settings.rates.USD = 1;
-    ['months', 'contracts', 'assets', 'debts', 'investments'].forEach((k) => { if (!Array.isArray(s[k])) s[k] = []; });
+    ['months', 'contracts', 'assets', 'debts', 'investments', 'dates'].forEach((k) => { if (!Array.isArray(s[k])) s[k] = []; });
     if (!s.snapshots || typeof s.snapshots !== 'object') s.snapshots = {};
     // Переход со старого формата: бонусы входят в зарплату, расходы по категориям — в одну общую сумму
     s.months.forEach((m) => {
@@ -120,6 +130,8 @@
 
   let state = load();
   const ui = { tab: 'dashboard', period: '12m' };
+  let planner = false; // открыт ли планировщик внутри вкладки «Контракты»
+  let allYears = false; // показать ли в хронологии все годы
   try {
     const savedUi = JSON.parse(localStorage.getItem(STORAGE_KEY + '-ui') || '{}');
     if (TABS.some((t) => t.id === savedUi.tab)) ui.tab = savedUi.tab;
@@ -194,8 +206,8 @@
   const fmtDate = (s) => { const d = parseDate(s); return d ? `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)}.${d.getFullYear()}` : '—'; };
   const isoDate = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
   function addMonthsDate(d, n) {
-    const r = new Date(d);
-    r.setMonth(r.getMonth() + n);
+    const r = new Date(d.getFullYear(), d.getMonth() + n, 1);
+    r.setDate(Math.min(d.getDate(), new Date(r.getFullYear(), r.getMonth() + 1, 0).getDate())); // 31 августа + 6 мес. = 28 февраля
     return r;
   }
   function fmtDuration(days) {
@@ -287,23 +299,27 @@
   function contractDates(c) {
     return { s: parseDate(c.start), e: parseDate(c.end) };
   }
+  const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+  // Плановые рейсы (planned) не входят в стаж и заработок, пока их не подтвердили
   function seaStatus() {
     const t = today();
     const list = state.contracts.map((c) => ({ c, ...contractDates(c) })).filter((x) => x.s);
-    const current = list.find((x) => x.s <= t && (!x.e || x.e >= t));
+    const real = list.filter((x) => !x.c.planned);
+    const covers = (x) => x.s <= t && (!x.e || x.e >= t);
+    const current = real.find(covers);
     if (current) {
       const total = current.e ? daysBetween(current.s, current.e) : null;
       const passed = daysBetween(current.s, t);
       const left = current.e ? daysBetween(t, current.e) : null;
       return { sea: true, c: current.c, total, passed, left };
     }
-    const past = list.filter((x) => x.e && x.e < t).sort((a, b) => b.e - a.e)[0];
+    const past = real.filter((x) => x.e && x.e < t).sort((a, b) => b.e - a.e)[0];
     const next = list.filter((x) => x.s > t).sort((a, b) => a.s - b.s)[0];
-    return { sea: false, past, next, ashore: past ? daysBetween(past.e, t) : null };
+    return { sea: false, past, next, unconfirmed: list.find((x) => x.c.planned && covers(x)), ashore: past ? daysBetween(past.e, t) : null };
   }
   function seaDaysTotal() {
     const t = today();
-    return sum(state.contracts, (c) => {
+    return sum(state.contracts.filter((c) => !c.planned), (c) => {
       const { s, e } = contractDates(c);
       if (!s || s > t) return 0;
       const end = e && e < t ? e : t;
@@ -351,7 +367,7 @@
 
   function currencySwitch(action = 'currency', value = cur()) {
     return `<div class="seg" role="group" aria-label="Валюта">${Object.keys(CURRENCIES)
-      .map((c) => `<button type="button" class="${value === c ? 'on' : ''}" data-action="${action}" data-v="${c}" title="${CURRENCIES[c].name}">${CURRENCIES[c].symbol} ${c}</button>`)
+      .map((c) => `<button type="button" class="${value === c ? 'on' : ''}" data-action="${action}" data-v="${c}" title="${CURRENCIES[c].name}" aria-label="${CURRENCIES[c].name}">${CURRENCIES[c].symbol}<span class="c-code">${c}</span></button>`)
       .join('')}</div>`;
   }
 
@@ -365,14 +381,15 @@
     const tab = TABS.find((t) => t.id === ui.tab) || TABS[0];
     $('#nav').innerHTML = TABS.map((t) => `<button type="button" class="nav-btn ${t.id === tab.id ? 'active' : ''}" data-action="tab" data-v="${t.id}">${icon(t.icon)}<span>${t.title}</span></button>`).join('');
     $('#tabbar').innerHTML = TABS.map((t) => `<button type="button" class="tab-btn ${t.id === tab.id ? 'active' : ''}" data-action="tab" data-v="${t.id}" aria-label="${t.title}">${icon(t.icon)}<span>${t.short}</span></button>`).join('');
-    $('#pageTitle').textContent = tab.title;
+    const title = tab.id === 'contracts' && planner ? 'Планировщик' : tab.title;
+    $('#pageTitle').textContent = title;
     $('#topCurrency').innerHTML = currencySwitch();
     $('#themeBtn').innerHTML = icon(isDark() ? 'sun' : 'moon');
     $('#themeBtn').title = isDark() ? 'Светлая тема' : 'Тёмная тема';
-    document.title = `${tab.title} · Морской бюджет`;
+    document.title = `${title} · Морской бюджет`;
 
     chartJobs.length = 0;
-    const views = { dashboard: viewDashboard, months: viewMonths, contracts: viewContracts, assets: viewAssets, invest: viewInvest, settings: viewSettings };
+    const views = { dashboard: viewDashboard, months: viewMonths, contracts: planner ? viewPlanner : viewContracts, assets: viewAssets, invest: viewInvest, settings: viewSettings };
     $('#view').innerHTML = views[tab.id]();
     drawCharts();
   }
@@ -382,26 +399,50 @@
   }
 
   /* ---------- Обзор ---------- */
-  function statusBanner() {
-    const st = seaStatus();
-    if (!state.contracts.length) {
-      return `<div class="banner">${`<div class="banner-icon">${icon('anchor')}</div>`}<div class="banner-main"><div class="banner-title">Добавьте свои контракты</div><div class="banner-sub">Тогда приложение покажет, сколько дней осталось до конца рейса и сколько вы на берегу.</div></div><button class="btn" data-action="tab" data-v="contracts">К контрактам</button></div>`;
+  // Шкала контракта: одно деление — один месяц, как рамка на морской карте
+  function voyageScale(c) {
+    const { s, e } = contractDates(c);
+    const t = today();
+    const parts = [];
+    for (let k = 0; k < 36; k++) {
+      const a = addMonthsDate(s, k), b = addMonthsDate(s, k + 1);
+      if (a >= e) break;
+      const end = b < e ? b : e;
+      const len = Math.max(1, daysBetween(a, end));
+      const fill = Math.max(0, Math.min(1, daysBetween(a, t) / len));
+      parts.push(`<span style="flex-grow:${len}"><i style="width:${(fill * 100).toFixed(0)}%"></i></span>`);
     }
+    return `<div class="scale" role="img" aria-label="Пройденная часть контракта">${parts.join('')}</div>
+      <div class="scale-ends"><span>${fmtDate(c.start)}</span><span>${fmtDate(c.end)}</span></div>`;
+  }
+
+  function voyagePanel() {
+    const st = seaStatus();
+    const days = (n) => `${nf0.format(n)} ${plural(n, 'день', 'дня', 'дней')}`;
     if (st.sea) {
       const c = st.c;
-      const pct = st.total ? Math.min(100, (st.passed / st.total) * 100) : 0;
-      const expected = st.left != null ? conv((num(c.salary) * st.left) / 30.4375, c.currency) : 0;
-      return `<div class="banner sea"><div class="banner-icon">${icon('ship')}</div><div class="banner-main">
-        <div class="banner-title">В рейсе · ${esc(c.vessel || 'судно')}${c.position ? ` <span class="muted">· ${esc(c.position)}</span>` : ''}</div>
-        <div class="banner-sub">${st.left != null ? `До окончания контракта <b>${st.left} ${plural(st.left, 'день', 'дня', 'дней')}</b> (${fmtDate(c.end)}) · ещё заработаете ≈ <b>${fmt(expected)}</b>` : `В рейсе ${st.passed} дн.`}</div>
-        ${st.total ? `<div class="progress" title="Пройдено ${Math.round(pct)}% контракта"><i style="width:${pct}%"></i></div>` : ''}
-      </div></div>`;
+      const left = st.left != null ? conv((num(c.salary) * st.left) / 30.4375, c.currency) : 0;
+      return `<div class="voyage"><div class="voyage-kind">${icon('ship')} В рейсе</div>
+        <div class="voyage-big">${st.left == null ? `${days(st.passed)} в море` : st.left ? `${days(st.left)} до дома` : 'Сегодня домой'}</div>
+        <div class="voyage-sub">${esc(c.vessel || 'Судно не указано')}${left ? `, ещё заработаете ≈ ${fmt(left)}` : ''}</div>
+        ${c.end ? voyageScale(c) : ''}</div>`;
     }
-    const nextTxt = st.next ? ` · следующий контракт с <b>${fmtDate(st.next.c.start)}</b> (через ${daysBetween(today(), st.next.s)} дн.)` : '';
-    return `<div class="banner shore"><div class="banner-icon">${icon('beach')}</div><div class="banner-main">
-      <div class="banner-title">На берегу${st.ashore != null ? ` · ${st.ashore} ${plural(st.ashore, 'день', 'дня', 'дней')}` : ''}</div>
-      <div class="banner-sub">${st.past ? `Последний контракт закончился ${fmtDate(st.past.c.end)}` : 'Контракт ещё не начался'}${nextTxt}</div>
-    </div></div>`;
+    let big = 'Рейсов пока нет', sub = 'Добавьте контракт — увидите, сколько осталось до дома.';
+    let btn = '<button type="button" class="btn on-deep" data-action="tab" data-v="contracts">Добавить контракт</button>';
+    if (st.unconfirmed) {
+      big = 'По плану вы в рейсе';
+      sub = `Начало было ${fmtDate(st.unconfirmed.c.start)}. Подтвердите рейс, чтобы он вошёл в стаж и заработок.`;
+      btn = `<button type="button" class="btn on-deep" data-action="edit-contract" data-id="${st.unconfirmed.c.id}">Подтвердить</button>`;
+    } else if (st.next) {
+      big = `${days(daysBetween(today(), st.next.s))} до рейса`;
+      sub = `${esc(st.next.c.vessel || 'Плановый рейс')}, начало ${fmtDate(st.next.c.start)}${st.ashore != null ? `. Дома уже ${days(st.ashore)}` : ''}`;
+      btn = '';
+    } else if (st.past) {
+      big = `${days(st.ashore)} дома`;
+      sub = `Последний контракт закончился ${fmtDate(st.past.c.end)}`;
+      btn = '<button type="button" class="btn on-deep" data-action="planner">Запланировать рейс</button>';
+    }
+    return `<div class="voyage"><div class="voyage-kind">${icon('home')} На берегу</div><div class="voyage-big">${big}</div><div class="voyage-sub">${sub}</div>${btn}</div>`;
   }
 
   function welcome() {
@@ -444,16 +485,17 @@
     const prevNw = prevSnap ? conv(snapWorth(prevSnap), 'USD') : null;
 
     later(() => {
-      Charts.bars($('#c-ie'), {
+      Charts.net($('#c-ie'), {
         labels: keys.map((k) => monthLabel(k)),
-        titles: keys.map((k) => monthLabel(k, true) + (map[k] ? (map[k].status === 'sea' ? ' · в рейсе' : ' · на берегу') : ' · нет данных')),
-        series: [
-          { name: 'Доходы', color: S(1), values: rows.map((r) => (r.t ? r.t.income : 0)) },
-          { name: 'Расходы', color: S(2), values: rows.map((r) => (r.t ? r.t.expense : 0)) },
-        ],
-        fmt: (v) => fmt(v), fmtAxis,
-        extra: (i) => (rows[i].t ? '<div class="tt-sep"></div>' + `<div class="tt-row"><span class="n">Остаток</span><b class="${tone(rows[i].t.balance)}">${fmtSigned(rows[i].t.balance)}</b></div>` : ''),
-        label: 'Доходы и расходы по месяцам',
+        titles: keys.map((k) => monthLabel(k, true) + (map[k] ? (map[k].status === 'sea' ? ', в рейсе' : ', дома') : '')),
+        values: rows.map((r) => (r.t ? r.t.balance : null)),
+        fmtAxis,
+        detail: (i) => {
+          const m = rows[i].t;
+          if (!m) return '<div class="tt-row"><span class="n">Месяц не внесён</span></div>';
+          return `<div class="tt-row"><span class="n">Доход</span><b>${fmt(m.income)}</b></div><div class="tt-row"><span class="n">Расход</span><b>${fmt(m.expense)}</b></div><div class="tt-sep"></div><div class="tt-row"><span class="n">Итог</span><b class="${tone(m.balance)}">${fmtSigned(m.balance)}</b></div>`;
+        },
+        label: 'Итог каждого месяца: доход минус расход',
         empty: 'Внесите итоги хотя бы одного месяца',
       });
       Charts.donut($('#c-src'), {
@@ -486,21 +528,27 @@
     });
 
     const nwDelta = prevNw != null ? nw - prevNw : null;
+    const prevKey = snapKeys[snapKeys.length - 2];
+    const since = prevKey === addMonths(monthKey(), -1) ? 'за месяц' : prevKey ? `с ${monthLabel(prevKey)}` : '';
     return `
-      ${statusBanner()}
+      <section class="hero">
+        <div class="hero-main"><div class="hero-label">Чистый капитал</div>
+          <div class="hero-value">${fmt(nw)}</div>
+          <div class="hero-delta">${nwDelta != null ? `<b>${fmtSigned(nwDelta)}</b> ${since}` : 'Имущество и инвестиции с учётом долгов'}</div></div>
+        ${voyagePanel()}
+      </section>
+      <div class="section-head"><h2>Деньги ${periodLabel(ui.period)}</h2>${periodPicker()}</div>
       <div class="kpis">
-        ${kpi('Чистый капитал', fmt(nw), nwDelta != null ? `<span class="${tone(nwDelta)}">${fmtSigned(nwDelta)}</span> с прошлого снимка` : 'имущество + инвестиции ± долги', 'hero')}
-        ${kpi(`Доходы ${periodLabel(ui.period)}`, fmt(income), filled ? `внесено месяцев: ${filled}` : 'нет данных')}
-        ${kpi(`Расходы ${periodLabel(ui.period)}`, fmt(expense), filled ? `в среднем ${fmt(expense / filled)} в месяц` : 'нет данных')}
+        ${kpi('Доходы', fmt(income), filled ? `внесено месяцев: ${filled}` : 'нет данных')}
+        ${kpi('Расходы', fmt(expense), filled ? `в среднем ${fmt(expense / filled)} в месяц` : 'нет данных')}
         ${kpi('В распоряжении', `<span class="${tone(saved)}">${fmtSigned(saved)}</span>`, savingsRate != null ? `это ${fmtPct(savingsRate)} от доходов` : '')}
-        ${kpi('Финансовая подушка', runway != null ? `${nf0.format(Math.floor(runway))} мес.` : '—', runway != null ? `столько можно прожить на берегу на сбережения (${fmtCompact(liquid)})` : 'нужны данные о расходах и сбережениях')}
+        ${kpi('Финансовая подушка', runway != null ? `${nf0.format(Math.floor(runway))} мес.` : '—', runway != null ? 'проживёте на берегу на сбережения' : 'нужны расходы и сбережения')}
       </div>
-      <div class="section-head"><h2>Динамика</h2>${periodPicker()}</div>
       <div class="grid-2">
-        ${card('Доходы и расходы по месяцам', `в ${cur()} · наведите на месяц, чтобы увидеть детали`, chartBox('c-ie'), '', 'span-2')}
+        ${card('Итог по месяцам', `доход минус расход, ${CURRENCIES[cur()].symbol}. Нажмите на месяц, чтобы увидеть суммы`, chartBox('c-ie'), '', 'span-2')}
         ${card('Откуда деньги', `источники дохода ${periodLabel(ui.period)}`, chartBox('c-src'))}
         ${card('Распределение активов', 'где лежат ваши деньги сейчас', chartBox('c-alloc'))}
-        ${card('Чистый капитал во времени', 'снимок сохраняется автоматически каждый месяц', chartBox('c-nw'), '', 'span-2')}
+        ${card('Чистый капитал во времени', 'обновляется сам, раз в месяц', chartBox('c-nw'), '', 'span-2')}
       </div>`;
   }
 
@@ -552,12 +600,12 @@
     const list = sortedMonths();
     const table = list.length
       ? `<div class="table-wrap"><table class="table">
-          <thead><tr><th>Месяц</th><th>Где</th><th class="num">Доходы</th><th class="num">Расходы</th><th class="num">Остаток</th><th class="num hide-sm">Отложено</th></tr></thead>
+          <thead><tr><th>Месяц</th><th class="hide-sm">Где</th><th class="num">Доходы</th><th class="num">Расходы</th><th class="num">Остаток</th><th class="num hide-sm">Отложено</th></tr></thead>
           <tbody>${list.map((m) => {
             const t = monthTotals(m);
             return `<tr data-action="edit-month" data-id="${m.id}" tabindex="0">
-              <td><b>${monthLabel(m.id, true)}</b>${m.note ? `<div class="cell-note">${esc(m.note)}</div>` : ''}</td>
-              <td>${m.status === 'sea' ? '<span class="badge sea">В рейсе</span>' : '<span class="badge shore">На берегу</span>'}</td>
+              <td><b>${monthLabel(m.id, true)}</b><div class="cell-note only-sm">${m.status === 'sea' ? 'в рейсе' : 'на берегу'}</div>${m.note ? `<div class="cell-note">${esc(m.note)}</div>` : ''}</td>
+              <td class="hide-sm">${m.status === 'sea' ? '<span class="badge sea">В рейсе</span>' : '<span class="badge shore">На берегу</span>'}</td>
               <td class="num">${fmt(t.income)}</td>
               <td class="num">${fmt(t.expense)}</td>
               <td class="num ${tone(t.balance)}"><b>${fmtSigned(t.balance)}</b></td>
@@ -572,7 +620,7 @@
       </div>
       <div class="section-head"><h2>Диаграммы</h2>${periodPicker()}</div>
       <div class="grid-2">
-        ${card('Расходы по месяцам', `${periodLabel(ui.period)}, в ${cur()} · наведите на месяц, чтобы сравнить со средним`, chartBox('c-spend'), '', 'span-2')}
+        ${card('Расходы по месяцам', `${periodLabel(ui.period)}, в ${cur()} · нажмите на месяц, чтобы сравнить со средним`, chartBox('c-spend'), '', 'span-2')}
         ${card('Накопленные сбережения', `сумма остатков ${periodLabel(ui.period)}`, chartBox('c-cum'))}
         ${card('Рейс или берег', 'средний месяц в море и дома', chartBox('c-seashore'))}
       </div>
@@ -607,7 +655,7 @@
         <div class="field"><span>Где вы были в этом месяце</span>
           <div class="seg wide" data-seg="status">
             <button type="button" data-v="sea" class="${m.status === 'sea' ? 'on' : ''}">${icon('ship')} В рейсе</button>
-            <button type="button" data-v="shore" class="${m.status !== 'sea' ? 'on' : ''}">${icon('beach')} На берегу</button>
+            <button type="button" data-v="shore" class="${m.status !== 'sea' ? 'on' : ''}">${icon('home')} На берегу</button>
           </div></div>
       </div>
       ${!existing && prev ? `<button type="button" class="btn small ghost copy-prev" data-copy>${icon('refresh')} Заполнить как в ${monthLabel(prev.id, true).toLowerCase()}</button>` : ''}
@@ -683,12 +731,73 @@
   }
 
   /* ---------- Контракты ---------- */
+  const MONTHS_GEN = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
+  const dayMonth = (d) => `${d.getDate()} ${MONTHS_GEN[d.getMonth()]}`;
+  const dimOf = (y, m) => new Date(y, m + 1, 0).getDate();
+  const monthsText = (days) => {
+    const m = Math.round((days / 30.4375) * 2) / 2;
+    return m ? `${nf2.format(m)} мес.` : `${days} дн.`;
+  };
+  const voyageName = (c) => c.vessel || (c.planned ? 'Плановый рейс' : 'Судно не указано');
+  // Все рейсы с обеими датами, по порядку
+  const voyages = () => state.contracts.map((c) => ({ c, ...contractDates(c) })).filter((x) => x.s && x.e && x.e >= x.s).sort((a, b) => a.s - b.s);
+  const overlapDays = (x, a, b) => Math.max(0, daysBetween(x.s > a ? x.s : a, x.e < b ? x.e : b) + 1);
+
+  const calendarLegend = (extra = '') => `<div class="legend cal-legend">
+    <span class="legend-item"><i class="key sea"></i>Рейс</span><span class="legend-item"><i class="key sea planned"></i>Рейс по плану</span><span class="legend-item"><i class="key home"></i>Дома</span>${extra}</div>`;
+
+  // Хронология: каждый год — отдельная строка во всю ширину экрана
+  function chronicle() {
+    const list = voyages();
+    if (!list.length) return '<div class="chart-empty">Добавьте контракт с датами начала и окончания — здесь появится календарь рейсов</div>';
+    const t = today(), curY = t.getFullYear();
+    const first = list[0].s, last = new Date(Math.max(...list.map((x) => +x.e)));
+    const from = Math.min(first.getFullYear(), curY), to = Math.max(last.getFullYear(), curY);
+    const start = allYears ? from : Math.max(from, curY - 2);
+    const pos = (d, end) => ((d.getMonth() + (d.getDate() - (end ? 0 : 1)) / dimOf(d.getFullYear(), d.getMonth())) / 12) * 100;
+    const homeTo = last > t ? last : t;
+    let out = '';
+    for (let y = start; y <= to; y++) {
+      const a = new Date(y, 0, 1), b = new Date(y, 11, 31);
+      const bar = (s, e, cls, inner, attrs = '', tag = 'i') => {
+        const l = pos(s < a ? a : s), w = pos(e > b ? b : e, true) - l;
+        return `<${tag} class="${cls}${s < a ? ' from-prev' : ''}${e > b ? ' to-next' : ''}" style="left:${l.toFixed(2)}%;width:${w.toFixed(2)}%" ${attrs}>${w > 14 ? inner : ''}</${tag}>`;
+      };
+      const inYear = list.filter((x) => x.s <= b && x.e >= a);
+      const home = first <= b && homeTo >= a ? bar(first, homeTo, 'yr-home', '') : '';
+      const days = sum(inYear, (x) => overlapDays(x, a, b));
+      out += `<div class="yr"><div class="yr-head"><b>${y}</b><span>${days ? `в рейсе ${monthsText(Math.min(days, 366))}` : 'без рейсов'}</span></div>
+        <div class="yr-track">${home}${inYear.map((x) => bar(x.s, x.e, `yr-bar${x.c.planned ? ' planned' : ''}`, `<span>${esc(voyageName(x.c))}</span>`,
+          `type="button" data-action="edit-contract" data-id="${x.c.id}" aria-label="${esc(voyageName(x.c))}: ${fmtDate(x.c.start)} — ${fmtDate(x.c.end)}" title="${esc(voyageName(x.c))}: ${fmtDate(x.c.start)} — ${fmtDate(x.c.end)}"`, 'button')).join('')}
+          ${y === curY ? `<i class="yr-today" style="left:${pos(t).toFixed(2)}%"></i>` : ''}</div>
+        <div class="yr-months" aria-hidden="true">${MONTHS_SHORT.map((m, i) => `<span class="${y === curY && i === t.getMonth() ? 'now' : ''}">${m}</span>`).join('')}</div></div>`;
+    }
+    const hidden = Math.max(from, curY - 2) - from;
+    return `${calendarLegend('<span class="legend-item"><i class="key today"></i>Сегодня</span>')}<div class="years">${out}</div>
+      ${hidden > 0 ? `<button type="button" class="btn small ghost" data-action="all-years">${allYears ? 'Скрыть ранние годы' : `Показать ещё ${hidden} ${plural(hidden, 'год', 'года', 'лет')}`}</button>` : ''}`;
+  }
+
+  function contractRow(c) {
+    const { s, e } = contractDates(c);
+    const t = today();
+    const days = s && e ? daysBetween(s, e) + 1 : null;
+    const badge = c.planned ? (s <= t ? '<span class="badge warn">План, подтвердите</span>' : '<span class="badge plan">План</span>')
+      : s > t ? '<span class="badge">Впереди</span>' : e && e < t ? '' : '<span class="badge sea">Сейчас</span>';
+    return `<button type="button" class="item" data-action="edit-contract" data-id="${c.id}">
+      <div class="item-main"><div class="item-title">${esc(voyageName(c))} ${badge}</div>
+      <div class="item-sub">${fmtDate(c.start)} — ${fmtDate(c.end)}${days ? `, <span class="nowrap">${fmtDuration(days)}</span>` : ''}</div>
+      <div class="item-sub">${[c.position, c.company].filter(Boolean).map(esc).join(', ')}</div></div>
+      <div class="item-side">${num(c.salary) ? `<div class="item-value">${fmt(contractEarnings(c))}</div>
+      <div class="item-sub">${fmt(num(c.salary), c.currency)} в месяц</div>` : ''}</div>
+    </button>`;
+  }
+
   function viewContracts() {
     const list = [...state.contracts].sort((a, b) => (a.start < b.start ? 1 : -1));
     const st = seaStatus();
     const seaDays = seaDaysTotal();
     const t = today();
-    const done = state.contracts.filter((c) => { const d = contractDates(c); return d.s && d.s <= t; });
+    const done = state.contracts.filter((c) => { const d = contractDates(c); return !c.planned && d.s && d.s <= t; });
     const earned = sum(done, (c) => {
       const { s, e } = contractDates(c);
       const end = e && e < t ? e : t;
@@ -696,78 +805,256 @@
     });
     const avgSalary = done.length ? sum(done, (c) => conv(c.salary, c.currency)) / done.length : 0;
 
-    const timeline = () => {
-      const items = state.contracts.map((c) => ({ c, ...contractDates(c) })).filter((x) => x.s && x.e).sort((a, b) => a.s - b.s);
-      if (!items.length) return '<div class="chart-empty">Добавьте контракты с датами начала и окончания</div>';
-      const min = new Date(items[0].s.getFullYear(), 0, 1);
-      const maxEnd = new Date(Math.max(...items.map((x) => +x.e), +t));
-      const max = new Date(maxEnd.getFullYear() + 1, 0, 1);
-      const span = max - min;
-      const pos = (d) => (((d - min) / span) * 100).toFixed(2);
-      const years = [];
-      for (let y = min.getFullYear(); y < max.getFullYear(); y++) years.push(y);
-      return `<div class="timeline">
-        <div class="tl-row tl-years"><div class="tl-label"></div><div class="tl-track">${years.map((y) => `<span style="left:${pos(new Date(y, 0, 1))}%">${y}</span>`).join('')}</div></div>
-        ${items.map((x) => {
-          const future = x.s > t, current = x.s <= t && x.e >= t;
-          return `<div class="tl-row"><div class="tl-label" title="${esc(x.c.vessel)}">${esc(x.c.vessel || 'Контракт')}</div><div class="tl-track">
-            ${years.map((y) => `<i class="tl-grid" style="left:${pos(new Date(y, 0, 1))}%"></i>`).join('')}
-            <button type="button" class="tl-bar ${future ? 'future' : ''} ${current ? 'current' : ''}" data-action="edit-contract" data-id="${x.c.id}" style="left:${pos(x.s)}%;width:${Math.max(0.8, pos(x.e) - pos(x.s))}%" title="${esc(x.c.vessel)}: ${fmtDate(x.c.start)} — ${fmtDate(x.c.end)}"></button>
-            <i class="tl-today" style="left:${pos(t)}%"></i></div></div>`;
-        }).join('')}
-        <div class="legend tl-legend"><span class="legend-item"><i class="legend-swatch" style="background:var(--series-1)"></i>Отработанный контракт</span><span class="legend-item"><i class="legend-swatch future-swatch"></i>Будущий контракт</span><span class="legend-item"><i class="legend-line"></i>Сегодня</span></div>
-      </div>`;
-    };
-
-    const cards = list.length ? `<div class="list">${list.map((c) => {
-      const { s, e } = contractDates(c);
-      const days = s && e ? daysBetween(s, e) + 1 : null;
-      const state_ = s > t ? '<span class="badge">Будущий</span>' : e && e < t ? '<span class="badge shore">Завершён</span>' : '<span class="badge sea">Сейчас</span>';
-      return `<button type="button" class="item" data-action="edit-contract" data-id="${c.id}">
-        <div class="item-main"><div class="item-title">${esc(c.vessel || 'Судно не указано')} ${state_}</div>
-        <div class="item-sub">${[c.position, c.company].filter(Boolean).map(esc).join(' · ') || '—'}</div>
-        <div class="item-sub">${fmtDate(c.start)} — ${fmtDate(c.end)}${days ? ` · ${fmtDuration(days)}` : ''}</div></div>
-        <div class="item-side"><div class="item-value">${fmt(conv(c.salary, c.currency))}<span class="muted"> /мес.</span></div>
-        <div class="item-sub">${c.currency !== cur() ? fmt(num(c.salary), c.currency) + ' · ' : ''}всего ≈ ${fmt(contractEarnings(c))}</div></div>
-      </button>`;
-    }).join('')}</div>` : '<div class="empty-block">Здесь будет история ваших рейсов: судно, компания, должность, сроки и зарплата.</div>';
-
     return `
-      <div class="section-head"><p class="lead">История рейсов помогает видеть морской стаж, заработок по контрактам и время на берегу.</p>
-        <button class="btn primary" data-action="add-contract">${icon('plus')} Добавить контракт</button></div>
+      <div class="actions">
+        <button class="btn primary" data-action="planner">${icon('plan')} Планировщик рейсов</button>
+        <button class="btn" data-action="add-contract">${icon('plus')} Добавить контракт</button></div>
       <div class="kpis">
-        ${kpi('Сейчас', st.sea ? 'В рейсе' : 'На берегу', st.sea ? (st.left != null ? `осталось ${st.left} дн.` : '') : st.ashore != null ? `${st.ashore} дн. после рейса` : '', 'hero')}
-        ${kpi('Морской стаж', seaDays ? fmtDuration(seaDays) : '—', `${seaDays} ${plural(seaDays, 'день', 'дня', 'дней')} в море`)}
-        ${kpi('Заработано по контрактам', fmt(earned), 'по ставке, без бонусов')}
-        ${kpi('Средняя зарплата', avgSalary ? fmt(avgSalary) : '—', 'в месяц по контрактам')}
+        ${kpi('Сейчас', st.sea ? 'В рейсе' : 'Дома', st.sea ? (st.left != null ? `до дома ${st.left} дн.` : '') : st.ashore != null ? `${st.ashore} дн. после рейса` : '', 'hero')}
+        ${kpi('Морской стаж', seaDays ? fmtDuration(seaDays) : '—', `${nf0.format(seaDays)} ${plural(seaDays, 'день', 'дня', 'дней')} в море`)}
+        ${kpi('Заработано', fmt(earned), 'по ставкам контрактов')}
+        ${kpi('Средняя зарплата', avgSalary ? fmt(avgSalary) : '—', 'в месяц')}
       </div>
-      ${card('Хронология рейсов', 'нажмите на полосу, чтобы открыть контракт', timeline())}
-      ${card('Все контракты', '', cards)}`;
+      ${card('Хронология рейсов', 'нажмите на рейс, чтобы открыть его', chronicle())}
+      ${card('Все контракты', '', list.length ? `<div class="list">${list.map(contractRow).join('')}</div>` : '<div class="empty-block">Здесь будет история ваших рейсов: судно, компания, должность, сроки и зарплата.</div>')}`;
   }
 
-  function openContractForm(id) {
+  function openContractForm(id, preset) {
     const c = id ? state.contracts.find((x) => x.id === id) : null;
     const last = [...state.contracts].sort((a, b) => (a.start < b.start ? 1 : -1))[0];
+    const base = c || { currency: last ? last.currency : 'USD', company: last ? last.company : '', position: last ? last.position : '', ...preset };
     openForm({
-      title: c ? 'Контракт' : 'Новый контракт',
-      data: c || { currency: last ? last.currency : 'USD', company: last ? last.company : '', position: last ? last.position : '' },
-      fields: [
-        { key: 'vessel', label: 'Судно', placeholder: 'Например: MV Ocean Star', required: true },
+      title: c ? (c.planned ? 'Плановый рейс' : 'Контракт') : preset ? 'Новый рейс в план' : 'Новый контракт',
+      data: { ...base, planned: base.planned ? 'yes' : 'no' },
+      fields: (v) => [
+        { key: 'planned', label: 'Статус', type: 'select', rerender: true, full: true, options: [
+          { value: 'no', label: 'Контракт подтверждён' }, { value: 'yes', label: 'Пока только план' }],
+          hint: v.planned === 'yes' ? 'План не входит в стаж и заработок, пока вы его не подтвердите' : '' },
+        { key: 'start', label: 'Начало рейса', type: 'date', required: true },
+        { key: 'end', label: 'Окончание (план или факт)', type: 'date', required: true },
+        { key: 'vessel', label: v.planned === 'yes' ? 'Судно, если известно' : 'Судно', placeholder: 'Например: MV Ocean Star', required: v.planned !== 'yes' },
         { key: 'position', label: 'Должность', placeholder: 'Например: Второй помощник' },
         { key: 'company', label: 'Компания / крюинг', full: true },
-        { key: 'start', label: 'Начало контракта', type: 'date', required: true },
-        { key: 'end', label: 'Окончание (план или факт)', type: 'date', required: true },
         { key: 'salary', label: 'Зарплата в месяц', type: 'money', curKey: 'currency', full: true },
         { key: 'note', label: 'Заметка', type: 'textarea', full: true },
       ],
       validate: (v) => (v.start && v.end && v.end < v.start ? 'Окончание не может быть раньше начала' : ''),
       onSave(v) {
-        if (c) Object.assign(c, v); else state.contracts.push({ id: uid(), ...v });
+        v.planned = v.planned === 'yes';
+        let rec = c;
+        if (c) Object.assign(c, v); else { rec = { id: uid(), ...v }; state.contracts.push(rec); }
         save();
-        toast('Контракт сохранён');
+        const me = contractDates(rec);
+        const clash = voyages().find((x) => x.c !== rec && x.s <= me.e && x.e >= me.s);
+        if (clash) toast(`Сохранено, но даты пересекаются с рейсом «${voyageName(clash.c)}» (${fmtDate(clash.c.start)} — ${fmtDate(clash.c.end)})`, 'error', 7000);
+        else toast(v.planned ? 'Рейс добавлен в план' : 'Контракт сохранён');
       },
-      onDelete: c ? () => { state.contracts = state.contracts.filter((x) => x !== c); save(); toast('Контракт удалён'); } : null,
+      onDelete: c ? () => { state.contracts = state.contracts.filter((x) => x !== c); save(); toast('Рейс удалён'); } : null,
     });
+  }
+
+  /* ---------- Планировщик рейсов ---------- */
+  const PLAN_YEARS = 3;
+
+  // Православная Пасха по григорианскому календарю (верно для 1900–2099)
+  function easter(y) {
+    const d = (19 * (y % 19) + 15) % 30, e = (2 * (y % 4) + 4 * (y % 7) - d + 34) % 7;
+    const m = Math.floor((d + e + 114) / 31), day = ((d + e + 114) % 31) + 1;
+    return new Date(y, m - 1, day + 13);
+  }
+  function occurrence(d, y) {
+    if (d.easter) return easter(y);
+    const x = parseDate(d.date);
+    if (!x) return null;
+    if (d.yearly) return new Date(y, x.getMonth(), Math.min(x.getDate(), dimOf(y, x.getMonth())));
+    return x.getFullYear() === y ? x : null;
+  }
+
+  // Что в этот день: рейс, дом между рейсами или ещё не занятое время после последнего рейса
+  function dayKind(d, list) {
+    const x = list.find((v) => v.s <= d && v.e >= d);
+    if (x) return { kind: 'sea', x };
+    return { kind: list.some((v) => v.s > d) ? 'home' : 'free' };
+  }
+  function monthRuns(y, m, list) {
+    const runs = [];
+    for (let day = 1; day <= dimOf(y, m); day++) {
+      const k = dayKind(new Date(y, m, day), list);
+      const prev = runs[runs.length - 1];
+      if (prev && prev.kind === k.kind && prev.x === k.x) prev.to = day;
+      else runs.push({ ...k, from: day, to: day });
+    }
+    return runs;
+  }
+  function monthText(runs) {
+    const sea = runs.filter((r) => r.kind === 'sea');
+    if (!sea.length) return runs[0].kind === 'home' ? 'Дома' : '';
+    if (sea.length === runs.length) return 'Рейс';
+    const shore = runs.filter((r) => r.kind !== 'sea');
+    if (runs[0].kind === 'sea') {
+      const h = shore[0];
+      if (h.kind === 'free') return `Рейс до ${runs[0].to}`;
+      return runs[runs.length - 1].kind === 'sea' ? `Дома ${h.from}–${h.to}` : `Дома с ${h.from}`;
+    }
+    return runs[runs.length - 1].kind === 'sea' && sea.length === 1 ? `Рейс с ${sea[0].from}` : `Рейс ${sea[0].from}–${sea[0].to}`;
+  }
+
+  // Обычная длина рейса и отпуска — по прошлым контрактам
+  function habits() {
+    const real = voyages().filter((x) => !x.c.planned && x.e < today());
+    const avg = (arr, def, max) => (arr.length ? Math.min(max, Math.max(1, Math.round(sum(arr) / arr.length / 30.4375))) : def);
+    const gaps = real.slice(1).map((x, i) => daysBetween(real[i].e, x.s)).filter((n) => n > 0);
+    return { sea: avg(real.map((x) => daysBetween(x.s, x.e) + 1), 6, 12), home: avg(gaps, 3, 10) };
+  }
+  function planDefaults(startAt) {
+    const h = habits(), list = voyages(), t = today();
+    const last = list.length ? list.reduce((a, x) => (x.e > a ? x.e : a), list[0].e) : null;
+    let s = startAt || (last && last > addMonthsDate(t, -h.home) ? addDays(addMonthsDate(last, h.home), 1) : addMonthsDate(t, 1));
+    if (s < t) s = t;
+    const ref = [...list].reverse().find((x) => num(x.c.salary));
+    return { planned: true, start: isoDate(s), end: isoDate(addDays(addMonthsDate(s, h.sea), -1)), company: '', salary: ref ? ref.c.salary : '', currency: ref ? ref.c.currency : 'USD' };
+  }
+  function planMonth(key) {
+    const [y, m] = key.split('-').map(Number);
+    const runs = monthRuns(y, m - 1, voyages());
+    const sea = runs.filter((r) => r.kind === 'sea');
+    if (sea.length) openContractForm(sea[sea.length - 1].x.c.id);
+    else openContractForm(null, planDefaults(new Date(y, m - 1, 1)));
+  }
+
+  // Сдвигает рейс и все плановые рейсы после него: длина отпусков между ними сохраняется
+  function shiftPlan(id, days) {
+    const list = voyages();
+    const me = list.find((x) => x.c.id === id);
+    if (!me) return;
+    const moving = list.filter((x) => x.c.planned && x.s >= me.s);
+    const fixed = list.filter((x) => !moving.includes(x));
+    const clash = moving.some((x) => fixed.some((f) => addDays(x.s, days) <= f.e && addDays(x.e, days) >= f.s));
+    if (clash) { toast('Дальше сдвинуть нельзя: рейс наложится на соседний', 'error'); return; }
+    if (days < 0 && addDays(me.s, days) < today()) { toast('Рейс нельзя сдвинуть в прошлое', 'error'); return; }
+    moving.forEach((x) => { x.c.start = isoDate(addDays(x.s, days)); x.c.end = isoDate(addDays(x.e, days)); });
+    save(); render();
+  }
+
+  function openPlanGenerator() {
+    const list = voyages(), t = today(), h = habits();
+    const fixed = list.filter((x) => !x.c.planned);
+    const lastFixed = fixed.length ? fixed.reduce((a, x) => (x.e > a ? x.e : a), fixed[0].e) : null;
+    const hasPlan = list.some((x) => x.c.planned && x.e >= t);
+    const ref = [...list].reverse().find((x) => num(x.c.salary));
+    let s0 = lastFixed && lastFixed > addMonthsDate(t, -h.home) ? addDays(addMonthsDate(lastFixed, h.home), 1) : addMonthsDate(t, 1);
+    if (s0 < t) s0 = t;
+    openForm({
+      title: 'Составить график', submitLabel: 'Составить',
+      data: { start: isoDate(s0), sea: h.sea, home: h.home, years: '3', salary: ref ? ref.c.salary : '', currency: ref ? ref.c.currency : 'USD' },
+      fields: [
+        { key: 'sea', label: 'Рейс, месяцев', type: 'number', required: true },
+        { key: 'home', label: 'Дома, месяцев', type: 'number', required: true },
+        { key: 'start', label: 'Начало ближайшего рейса', type: 'date', required: true },
+        { key: 'years', label: 'На сколько вперёд', type: 'select', options: [{ value: '1', label: '1 год' }, { value: '2', label: '2 года' }, { value: '3', label: '3 года' }] },
+        { key: 'salary', label: 'Ожидаемая зарплата в месяц', type: 'money', curKey: 'currency', full: true,
+          hint: hasPlan ? 'Плановые рейсы, которые уже стоят в графике, заменятся новыми. Подтверждённые контракты останутся.' : 'Необязательно. Потом любой рейс можно сдвинуть или изменить.' },
+      ],
+      validate(v) {
+        const s = parseDate(v.start);
+        if (!(v.sea >= 0.5 && v.sea <= 24)) return 'Длина рейса — от половины месяца до 24 месяцев';
+        if (!(v.home >= 0 && v.home <= 24)) return 'Время дома — от 0 до 24 месяцев';
+        if (s < t) return 'Начало рейса не может быть в прошлом';
+        if (lastFixed && s <= lastFixed) return `До ${fmtDate(isoDate(lastFixed))} уже есть подтверждённый контракт — выберите дату позже`;
+        return '';
+      },
+      onSave(v) {
+        const plus = (d, m) => addDays(addMonthsDate(d, Math.floor(m)), Math.round((m % 1) * 30));
+        const limit = addMonthsDate(t, 12 * num(v.years));
+        state.contracts = state.contracts.filter((c) => !c.planned || parseDate(c.end) < t);
+        let s = parseDate(v.start), n = 0;
+        while (s < limit && n < 80) {
+          const e = addDays(plus(s, v.sea), -1);
+          state.contracts.push({ id: uid(), planned: true, vessel: '', position: ref ? ref.c.position || '' : '', company: '', start: isoDate(s), end: isoDate(e), salary: v.salary, currency: v.currency, note: '' });
+          s = plus(addDays(e, 1), v.home); n++;
+        }
+        save();
+        toast(`График готов: ${n} ${plural(n, 'рейс', 'рейса', 'рейсов')}`);
+      },
+    });
+  }
+
+  function openDateForm(id) {
+    const d = id ? state.dates.find((x) => x.id === id) : null;
+    openForm({
+      title: d ? 'Важная дата' : 'Новая важная дата',
+      data: d || { yearly: true },
+      fields: [
+        { key: 'name', label: 'Название', placeholder: 'Например: День рождения дочери', full: true, required: true },
+        ...(d && d.easter ? [] : [
+          { key: 'date', label: 'Дата', type: 'date', full: true, required: true },
+          { key: 'yearly', label: 'Повторяется каждый год', type: 'checkbox' }]),
+      ],
+      onSave(v) {
+        if (d) Object.assign(d, v); else state.dates.push({ id: uid(), ...v });
+        save(); toast('Дата сохранена');
+      },
+      onDelete: d ? () => { state.dates = state.dates.filter((x) => x !== d); save(); toast('Дата удалена'); } : null,
+    });
+  }
+
+  function viewPlanner() {
+    const t = today(), list = voyages(), y0 = t.getFullYear();
+    const years = Array.from({ length: PLAN_YEARS + 1 }, (_, i) => y0 + i);
+    const marks = years.flatMap((y) => state.dates.map((d) => ({ d, on: occurrence(d, y), y })).filter((o) => o.on));
+
+    const yearBlock = (y) => {
+      const from = y === y0 ? new Date(y, t.getMonth(), 1) : new Date(y, 0, 1), to = new Date(y, 11, 31);
+      const sea = Math.min(daysBetween(from, to) + 1, sum(list, (x) => overlapDays(x, from, to)));
+      const pay = sum(list, (x) => conv((num(x.c.salary) * overlapDays(x, from, to)) / 30.4375, x.c.currency));
+      let home = 0;
+      const tiles = [];
+      for (let m = from.getMonth(); m < 12; m++) {
+        const runs = monthRuns(y, m, list), dim = dimOf(y, m);
+        home += sum(runs.filter((r) => r.kind === 'home'), (r) => r.to - r.from + 1);
+        const text = monthText(runs);
+        const ds = marks.filter((o) => o.y === y && o.on.getMonth() === m).sort((a, b) => a.on - b.on);
+        const label = `${MONTHS_FULL[m]} ${y}: ${text || 'свободно, добавить рейс'}${ds.length ? `. ${ds.map((o) => `${o.on.getDate()} — ${o.d.name}`).join(', ')}` : ''}`;
+        tiles.push(`<button type="button" class="mtile" data-action="plan-month" data-v="${y}-${pad2(m + 1)}" aria-label="${esc(label)}" title="${esc(label)}">
+          ${runs.map((r) => `<i class="mt-fill ${r.kind}${r.x && r.x.c.planned ? ' planned' : ''}" style="left:${(((r.from - 1) / dim) * 100).toFixed(1)}%;width:${(((r.to - r.from + 1) / dim) * 100).toFixed(1)}%"></i>`).join('')}
+          <span class="mt-name">${MONTHS_FULL[m]}</span>
+          <span class="mt-text">${text || icon('plus')}</span>
+          <span class="mt-dates">${ds.slice(0, ds.length > 2 ? 1 : 2).map((o) => `<em>${o.on.getDate()}</em>`).join('')}${ds.length > 2 ? `<em>+${ds.length - 1}</em>` : ''}</span></button>`);
+      }
+      const facts = [sea ? `в рейсе ${monthsText(sea)}` : '', home ? `дома ${monthsText(home)}` : '', pay ? `≈ ${fmt(pay)}` : ''].filter(Boolean).join(', ');
+      return `<div class="plan-year"><div class="yr-head"><b>${y}</b><span>${facts || 'пока ничего не запланировано'}</span></div><div class="tiles">${tiles.join('')}</div></div>`;
+    };
+
+    const ahead = marks.filter((o) => o.on >= t).map((o) => ({ ...o, k: dayKind(o.on, list).kind }));
+    const known = ahead.filter((o) => o.k !== 'free');
+    const atHome = known.filter((o) => o.k === 'home').length;
+    const cols = years.filter((y) => ahead.some((o) => o.y === y));
+    const word = { sea: 'Рейс', home: 'Дома', free: '—' };
+    const dateRows = [...state.dates].sort((a, b) => (occurrence(a, y0 + 1) || parseDate(a.date)) - (occurrence(b, y0 + 1) || parseDate(b.date)));
+    const datesTable = dateRows.length && cols.length ? `<div class="dates" style="--cols:${cols.length}">
+      <div class="dates-row dates-head"><span></span>${cols.map((y) => `<span>${y}</span>`).join('')}</div>
+      ${dateRows.map((d) => `<button type="button" class="dates-row" data-action="edit-date" data-id="${d.id}">
+        <span class="dates-name">${esc(d.name)}<small>${d.easter ? cols.map((y) => { const e = easter(y); return `${pad2(e.getDate())}.${pad2(e.getMonth() + 1)}`; }).join(', ') : dayMonth(parseDate(d.date)) + (d.yearly ? '' : ` ${parseDate(d.date).getFullYear()}`)}</small></span>
+        ${cols.map((y) => { const o = ahead.find((x) => x.d === d && x.y === y); return `<span class="chip ${o ? o.k : 'none'}">${o ? word[o.k] : ''}</span>`; }).join('')}</button>`).join('')}</div>`
+      : '<div class="empty-block">Добавьте дни рождения, годовщины и праздники — увидите, где вы будете в эти дни.</div>';
+
+    const future = list.filter((x) => x.e >= t);
+    const planList = future.length ? `<div class="plan-list">${future.map((x) => {
+      const prev = [...list].reverse().find((p) => p.e < x.s);
+      const gap = prev && x.s > t ? daysBetween(prev.e, x.s) - 1 : 0;
+      return `${gap > 0 ? `<div class="gap">${icon('home')} Дома ${monthsText(gap)}</div>` : ''}<div class="plan-item">${contractRow(x.c)}
+        ${x.c.planned && x.s > t ? `<div class="shift" role="group" aria-label="Сдвинуть рейс и все плановые после него"><button type="button" class="btn small" data-action="shift-plan" data-id="${x.c.id}" data-v="-7">${icon('prev')} На неделю раньше</button><button type="button" class="btn small" data-action="shift-plan" data-id="${x.c.id}" data-v="7">На неделю позже ${icon('next')}</button></div>` : ''}</div>`;
+    }).join('')}</div>` : '<div class="empty-block">Нажмите «Составить график» — укажите, сколько месяцев вы в рейсе и сколько дома, и график построится сам.</div>';
+    const hasPlan = list.some((x) => x.c.planned);
+
+    return `
+      <button type="button" class="btn small ghost back" data-action="planner" data-v="close">${icon('prev')} К контрактам</button>
+      <div class="actions">
+        <button class="btn primary" data-action="make-plan">${icon('plan')} Составить график</button>
+        <button class="btn" data-action="add-plan">${icon('plus')} Добавить рейс</button></div>
+      ${card('Календарь на 3 года', 'нажмите на месяц, чтобы добавить или изменить рейс', `${calendarLegend('<span class="legend-item"><i class="key date"></i>Важная дата</span>')}${years.map(yearBlock).join('')}`)}
+      ${card('Важные даты', known.length ? `дома в ${atHome} из ${known.length} случаев` : 'где вы будете в эти дни', datesTable, `<button class="btn small" data-action="add-date">${icon('plus')} Добавить</button>`)}
+      ${card('Рейсы и отпуска по порядку', hasPlan ? 'сдвиг переносит рейс и все плановые рейсы после него' : '', planList, hasPlan ? '<button class="btn small danger ghost" data-action="clear-plan">Очистить план</button>' : '')}`;
   }
 
   /* ---------- Имущество ---------- */
@@ -1051,19 +1338,20 @@
           <li>В начале месяца откройте «Доходы и расходы» → «Внести месяц». Укажите итоговые суммы за прошлый месяц.</li>
           <li>Обновите стоимость инвестиций и имущества, если она изменилась.</li>
           <li>Капитал на «Обзоре» сохраняется автоматически раз в месяц — так строится график роста.</li>
-          <li>Сделайте резервную копию.</li></ol>`)}
+          <li>Сделайте резервную копию.</li>
+          <li>Будущие рейсы и отпуска планируйте в «Контракты» → «Планировщик рейсов».</li></ol>`)}
       </div>`;
   }
 
   /* ================= Модальные окна и формы ================= */
   let modalApi = null;
-  function openModal({ title, body, wide, canDelete, onMount }) {
+  function openModal({ title, body, wide, canDelete, submitLabel = 'Сохранить', onMount }) {
     const root = $('#modal-root');
     root.innerHTML = `<div class="modal-backdrop"><div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-labelledby="mtitle">
       <div class="modal-head"><h2 id="mtitle">${title}</h2><button type="button" class="icon-btn" data-mclose aria-label="Закрыть">${icon('close')}</button></div>
       <form class="modal-body" id="mform" novalidate autocomplete="off">${body}</form>
       <div class="modal-foot">${canDelete ? '<button type="button" class="btn danger ghost" data-mdelete>Удалить</button>' : ''}<span class="spacer"></span>
-        <button type="button" class="btn" data-mclose>Отмена</button><button type="submit" form="mform" class="btn primary">Сохранить</button></div>
+        <button type="button" class="btn" data-mclose>Отмена</button><button type="submit" form="mform" class="btn primary">${submitLabel}</button></div>
     </div></div>`;
     document.body.classList.add('modal-open');
     const form = $('#mform');
@@ -1112,7 +1400,7 @@
     }
   }
 
-  function openForm({ title, fields, data = {}, onSave, onDelete, validate }) {
+  function openForm({ title, fields, data = {}, onSave, onDelete, validate, submitLabel }) {
     let values = JSON.parse(JSON.stringify(data));
     const list = () => (typeof fields === 'function' ? fields(values) : fields);
     const body = () => `<div class="form-grid">${list().map((f) => fieldHTML(f, values)).join('')}</div>`;
@@ -1129,7 +1417,7 @@
       return out;
     };
     openModal({
-      title, body: body(), canDelete: !!onDelete,
+      title, body: body(), canDelete: !!onDelete, submitLabel,
       onMount(form) {
         form.addEventListener('change', (e) => {
           if (e.target.hasAttribute('data-rerender')) {
@@ -1143,7 +1431,7 @@
             const missing = list().find((f) => f.required && (values[f.key] === '' || values[f.key] == null));
             if (missing) { toast(`Заполните поле «${missing.label}»`, 'error'); const el = form.elements[missing.key]; if (el) el.focus(); return false; }
             const err = validate && validate(values);
-            if (err) { toast(err, 'error'); return false; }
+            if (err) { toast(err, 'error', 5000); return false; }
             // Сохраняем только поля текущей формы (и вид), чтобы не тянуть лишнее при смене типа
             const clean = {};
             list().forEach((f) => { clean[f.key] = values[f.key]; if (f.curKey) clean[f.curKey] = values[f.curKey]; });
@@ -1301,13 +1589,21 @@
       { id: uid(), vessel: 'MV Atlantic Spirit', position: 'Второй помощник', company: 'Oceanic Crew Ltd', start: '2025-01-12', end: '2025-06-28', salary: 6200, currency: 'USD', note: '' },
       { id: uid(), vessel: 'MV Nordic Breeze', position: 'Второй помощник', company: 'Baltic Marine Management', start: '2025-10-04', end: '2026-03-22', salary: 6500, currency: 'USD', note: '' },
       { id: uid(), vessel: 'MT Danube Star', position: 'Старший помощник', company: 'Danube Shipping Co', start: '2026-07-18', end: '2027-01-20', salary: 8900, currency: 'USD', note: 'Контракт 6 месяцев ±1' },
+      { id: uid(), planned: true, vessel: '', position: 'Старший помощник', company: '', start: '2027-05-05', end: '2027-11-04', salary: 8900, currency: 'USD', note: '' },
+      { id: uid(), planned: true, vessel: '', position: 'Старший помощник', company: '', start: '2028-02-05', end: '2028-08-04', salary: 9200, currency: 'USD', note: '' },
+      { id: uid(), planned: true, vessel: '', position: 'Старший помощник', company: '', start: '2028-11-05', end: '2029-05-04', salary: 9200, currency: 'USD', note: '' },
+      { id: uid(), planned: true, vessel: '', position: 'Старший помощник', company: '', start: '2029-08-05', end: '2030-02-04', salary: 9200, currency: 'USD', note: '' },
     ];
-    const keys = monthRange('2025-01', '2026-10');
+    s.dates.push(
+      { id: uid(), name: 'День рождения жены', date: '1990-05-12', yearly: true },
+      { id: uid(), name: 'Годовщина свадьбы', date: '2016-09-20', yearly: true },
+    );
+    const keys = monthRange('2025-01', addMonths(monthKey(), -1));
     keys.forEach((k) => {
       const [y, m] = k.split('-').map(Number);
       const ms = new Date(y, m - 1, 1), me = new Date(y, m, 0), dim = me.getDate();
       let salary = 0, seaDays = 0;
-      s.contracts.forEach((c) => {
+      s.contracts.filter((c) => !c.planned).forEach((c) => {
         const cs = parseDate(c.start), ce = parseDate(c.end);
         const a = cs > ms ? cs : ms, b = ce < me ? ce : me;
         if (b >= a) { const d = daysBetween(a, b) + 1; seaDays += d; salary += (c.salary * d) / dim; }
@@ -1378,7 +1674,7 @@
     if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
     else delete document.documentElement.dataset.theme;
     const meta = $('meta[name="theme-color"]');
-    if (meta) meta.content = isDark() ? '#0f1318' : '#f3f5f8';
+    if (meta) meta.content = isDark() ? '#08131a' : '#e9eef0';
   }
 
   /* ================= События ================= */
@@ -1388,7 +1684,7 @@
     const { action, v, id } = el.dataset;
     switch (action) {
       case 'tab':
-        ui.tab = v; persistUi();
+        ui.tab = v; planner = false; persistUi();
         history.replaceState(null, '', '#' + v);
         render(); window.scrollTo(0, 0); break;
       case 'currency': state.settings.currency = v; save(); render(); break;
@@ -1396,6 +1692,23 @@
       case 'add-month': openMonthForm(); break;
       case 'edit-month': openMonthForm(id); break;
       case 'add-contract': openContractForm(); break;
+      case 'planner':
+        ui.tab = 'contracts'; planner = v !== 'close'; persistUi();
+        history.replaceState(null, '', '#contracts');
+        render(); window.scrollTo(0, 0); break;
+      case 'all-years': allYears = !allYears; render(); break;
+      case 'plan-month': planMonth(v); break;
+      case 'add-plan': openContractForm(null, planDefaults()); break;
+      case 'make-plan': openPlanGenerator(); break;
+      case 'clear-plan':
+        if (confirm('Убрать из графика все плановые рейсы? Подтверждённые контракты останутся.')) {
+          state.contracts = state.contracts.filter((c) => !c.planned);
+          save(); render(); toast('План очищен');
+        }
+        break;
+      case 'shift-plan': shiftPlan(id, +v); break;
+      case 'add-date': openDateForm(); break;
+      case 'edit-date': openDateForm(id); break;
       case 'edit-contract': openContractForm(id); break;
       case 'add-asset': openAssetForm(null, v); break;
       case 'edit-asset': openAssetForm(id); break;

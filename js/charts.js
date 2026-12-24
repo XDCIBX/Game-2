@@ -174,6 +174,56 @@
     });
   }
 
+  /* ---------- Итог месяца: один столбик, вверх от нуля — плюс, вниз — минус ---------- */
+  function net(el, cfg) {
+    if (!el) return;
+    const { labels, values, height = 260 } = cfg;
+    const fmtAxis = cfg.fmtAxis || String;
+    const n = labels.length;
+    const vals = values.filter((v) => v != null && isFinite(v));
+    if (!vals.length) { el.innerHTML = emptyHTML(cfg.empty); return; }
+    const W = Math.max(280, el.clientWidth || 600), H = height;
+    const ticks = niceTicks(Math.min(0, ...vals), Math.max(0, ...vals), 4);
+    const lo = ticks[0], hi = ticks[ticks.length - 1];
+    const tickLabels = ticks.map(fmtAxis);
+    const M = { t: 10, r: 4, b: 28, l: axisWidth(tickLabels) };
+    const pw = W - M.l - M.r, ph = H - M.t - M.b;
+    const y = (v) => M.t + ph - ((v - lo) / (hi - lo)) * ph;
+    const band = pw / n, bw = Math.max(3, Math.min(band * 0.66, 38));
+    let grid = '', bands = '', marks = '';
+    ticks.forEach((t, ix) => {
+      const yy = y(t).toFixed(1);
+      grid += `<line x1="${M.l}" x2="${W - M.r}" y1="${yy}" y2="${yy}" class="grid${t === 0 ? ' base' : ''}"/>`;
+      grid += `<text x="${M.l - 8}" y="${yy}" class="axis" text-anchor="end" dominant-baseline="middle">${esc(tickLabels[ix])}</text>`;
+    });
+    const step = Math.ceil(n / Math.max(1, Math.floor(pw / 50)));
+    labels.forEach((l, i) => {
+      const cx = (M.l + band * i + band / 2).toFixed(1);
+      if (i % step === 0) grid += `<text x="${cx}" y="${H - 8}" class="axis" text-anchor="middle">${esc(l)}</text>`;
+      bands += `<rect class="hover-band" data-i="${i}" x="${(M.l + band * i).toFixed(1)}" y="${M.t}" width="${band.toFixed(1)}" height="${ph}"/>`;
+      const v = values[i];
+      if (v == null || !v) return;
+      const x = M.l + band * i + (band - bw) / 2, y0 = y(0), h = Math.max(1.5, Math.abs(y(v) - y0)), r = Math.min(3, bw / 2, h);
+      marks += v > 0
+        ? `<path d="M${x},${y0}V${y0 - h + r}Q${x},${y0 - h} ${x + r},${y0 - h}H${x + bw - r}Q${x + bw},${y0 - h} ${x + bw},${y0 - h + r}V${y0}Z" style="fill:var(--pos-fill)"/>`
+        : `<path d="M${x},${y0}V${y0 + h - r}Q${x},${y0 + h} ${x + r},${y0 + h}H${x + bw - r}Q${x + bw},${y0 + h} ${x + bw},${y0 + h - r}V${y0}Z" style="fill:var(--neg-fill)"/>`;
+    });
+    el.innerHTML = legendHTML([{ name: 'Доход больше расхода', color: 'var(--pos-fill)' }, { name: 'Расход больше дохода', color: 'var(--neg-fill)' }]) +
+      `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" role="img" aria-label="${esc(cfg.label || '')}">${grid}<g>${bands}</g><g class="marks">${marks}</g></svg>`;
+    el.querySelectorAll('.hover-band').forEach((r) => {
+      const i = +r.dataset.i;
+      const on = (e) => {
+        el.querySelectorAll('.hover-band.on').forEach((b) => b.classList.remove('on'));
+        r.classList.add('on');
+        showTip(tipTitle((cfg.titles || labels)[i]) + cfg.detail(i), e);
+      };
+      r.addEventListener('pointerenter', on);
+      r.addEventListener('pointerdown', on);
+      r.addEventListener('pointermove', moveTip);
+      r.addEventListener('pointerleave', (e) => { if (e.pointerType !== 'touch') { r.classList.remove('on'); hideTip(); } });
+    });
+  }
+
   /* ---------- Линейная диаграмма ---------- */
   function line(el, cfg) {
     if (!el) return;
@@ -339,5 +389,5 @@
       .join('')}</div>`;
   }
 
-  global.Charts = { bars, line, donut, hbars, hideTip, esc };
+  global.Charts = { bars, net, line, donut, hbars, hideTip, esc };
 })(window);
